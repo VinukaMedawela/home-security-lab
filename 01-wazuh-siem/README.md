@@ -1,4 +1,4 @@
-# Wazuh SIEM Home Lab
+<img width="461" height="777" alt="image" src="https://github.com/user-attachments/assets/569d5987-2ac1-47d6-88cf-1f1687ddc443" /># Wazuh SIEM Home Lab
 
 A working SIEM on a 4 GB laptop. An old HP Pavilion runs the Wazuh server and a Raspberry Pi 4 reports to it as an agent. A Kali VM provides the attack traffic for detection tests.
 
@@ -30,13 +30,13 @@ Everything sits on one flat home network, `192.168.1.0/24`, behind a Wi-Fi route
 ```mermaid
 flowchart TB
     NET(("Internet"))
-    RT["Wi-Fi router<br/>192.168.1.1<br/>gateway, DNS, DHCP"]
+    RT["Wi-Fi router<br/>192.168.1.1<br/>gateway, DNS,<br/> DHCP"]
     NET --- RT
 
     subgraph LAN["Home LAN 192.168.1.0/24"]
         direction TB
-        HP["HP Pavilion 15 - <br/>Wazuh server<br/>Ubuntu Server 24.04<br/>wlo1: 192.168.1.100 static<br/>eno1: DHCP, no cable"]
-        PI["Raspberry Pi 4 - agent rasp4<br/>Raspberry Pi OS, Debian 13<br/>192.168.1.108"]
+        HP["HP Pavilion 15 - <br/>Wazuh server<br/>Ubuntu Server 24.04<br/>wlo1: <br/>192.168.1.100 static<br/>eno1: <br/>DHCP, no cable"]
+        PI["Raspberry Pi 4 - <br/>agent rasp4<br/>Raspberry Pi OS,<br/> Debian 13<br/>192.168.1.108"]
         subgraph PCH["Work PC"]
             BR["Browser"]
             KALI["Kali VM, VMware bridged<br/>192.168.1.106"]
