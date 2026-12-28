@@ -131,21 +131,22 @@ sudo systemctl restart wazuh-dashboard
 
 - **Saw:** `wlo1: <NO-CARRIER,...> state DOWN`, with no IP address and no connection.
 - **Why:** the Netplan file had indentation mistakes. The settings were not nested under `wlo1`, `address` was misspelled (it must be `addresses`) and the list items had no space after the dash. Netplan ignored the Wi-Fi block, so the card never joined the network.
-- **Fix:** rewrite the file with correct nesting, run `netplan try`, and read the `netplan-wpa-wlo1` log until it shows `CTRL-EVENT-CONNECTED`.
+- **Fix:** I plugged in an Ethernet cable to get the server back online and corrected the file. Then I logged into the router and made DHCP reservations by MAC address, so the server and the Pi always receive the same IP addresses. The server's Ethernet port is set to DHCP (auto). Its Wi-Fi keeps the static address `192.168.1.100` in Netplan, which matches the reservation in the router.
+- **Lesson:** YAML is whitespace-sensitive. One misplaced space can silently disable a whole block, so use `netplan try` (it rolls back on failure) and keep a way in, such as a cable.
 
-Before (broken):
+Before (broken). The comments mark each mistake:
 
 ```yaml
 wlo1:
-dhcp4: no
-address:
-    -192.168.1.100/24
-routes:
-    -to: default
-    via: 192.168.1.1
+dhcp4: no                  # not indented under wlo1
+address:                   # misspelled, must be "addresses"
+    -192.168.1.100/24      # no space after the dash
+routes:                    # not indented under wlo1
+    -to: default           # no space after the dash
+    via: 192.168.1.1       # "via" must line up with "to"
 ```
 
-After (fixed):
+After (fixed). Every setting is indented two spaces under `wlo1`:
 
 ```yaml
 wlo1:
