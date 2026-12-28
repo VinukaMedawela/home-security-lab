@@ -1,0 +1,6 @@
+*.tar
+*passwords*
+*.key
+*.pem
+*netplan*
+.env
