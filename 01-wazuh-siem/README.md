@@ -35,7 +35,7 @@ flowchart TB
 
     subgraph LAN["Home LAN 192.168.1.0/24"]
         direction TB
-        HP["HP Pavilion 15 - Wazuh server<br/>Ubuntu Server 24.04<br/>wlo1: 192.168.1.100 static<br/>eno1: DHCP, no cable"]
+        HP["HP Pavilion 15 - <br/>Wazuh server<br/>Ubuntu Server 24.04<br/>wlo1: 192.168.1.100 static<br/>eno1: DHCP, no cable"]
         PI["Raspberry Pi 4 - agent rasp4<br/>Raspberry Pi OS, Debian 13<br/>192.168.1.108"]
         subgraph PCH["Work PC"]
             BR["Browser"]
