@@ -1,4 +1,4 @@
-<img width="461" height="777" alt="image" src="https://github.com/user-attachments/assets/569d5987-2ac1-47d6-88cf-1f1687ddc443" /># Wazuh SIEM Home Lab
+# Wazuh SIEM Home Lab
 
 A working SIEM on a 4 GB laptop. An old HP Pavilion runs the Wazuh server and a Raspberry Pi 4 reports to it as an agent. A Kali VM provides the attack traffic for detection tests.
 
