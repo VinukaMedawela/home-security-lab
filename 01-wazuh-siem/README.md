@@ -1,37 +1,139 @@
 # Wazuh SIEM Home Lab
 
-A working SIEM on a 4 GB laptop. An old HP Pavilion runs the Wazuh server and a Raspberry Pi 4 reports to it as an agent.
+A working SIEM on a 4 GB laptop. An old HP Pavilion runs the Wazuh server and a Raspberry Pi 4 reports to it as an agent. A Kali VM provides the attack traffic for detection tests.
 
-![Status](https://img.shields.io/badge/agent-active-brightgreen) ![Status](https://img.shields.io/badge/API-online-brightgreen) ![Wazuh](https://img.shields.io/badge/Wazuh-4.14.12-blue)
+![Agent](https://img.shields.io/badge/agent-active-brightgreen) ![API](https://img.shields.io/badge/API-online-brightgreen) ![Wazuh](https://img.shields.io/badge/Wazuh-4.14.12-blue)
+
+## Contents
+
+1. [Goal](#goal)
+2. [Network diagram](#network-diagram)
+3. [Addressing, routing and ports](#addressing-routing-and-ports)
+4. [Detection path](#detection-path)
+5. [Hardware and software](#hardware-and-software)
+6. [Build steps](#build-steps)
+7. [Issues faced](#issues-faced)
+8. [Verification](#verification)
+9. [Security notes](#security-notes)
+10. [Next](#next)
 
 ## Goal
 
 Build a working SIEM on low-spec hardware, then use it to detect real attacks from my own lab.
 
-A SIEM collects logs from many machines in one place, checks them against detection rules and raises alerts. The server here is a 2013-era laptop with 4 GB of RAM, which is below Wazuh's recommended minimum, so most of the work was making it run reliably.
+A SIEM collects logs from many machines in one place, checks them against detection rules and raises alerts. The server here is a 2013-era laptop with 4 GB of RAM, which is below Wazuh's recommended minimum, so a large part of the project was making it run reliably.
 
-## Architecture
+## Network diagram
+
+Everything sits on one flat home network, `192.168.1.0/24`, behind a Wi-Fi router. The unmanaged switch is not used.
 
 ```mermaid
-flowchart LR
-    PI["Raspberry Pi 4<br/>Wazuh agent"] -- "events TCP 1514<br/>enrolment TCP 1515" --> HP["HP Pavilion 15<br/>Wazuh server<br/>192.168.1.100"]
-    PC["Work PC<br/>browser"] -- "dashboard HTTPS 443" --> HP
-    HP --- RT["Wi-Fi router<br/>192.168.1.1"]
+flowchart TB
+    NET(("Internet"))
+    RT["Wi-Fi router<br/>192.168.1.1<br/>gateway, DNS, DHCP"]
+    NET --- RT
+
+    subgraph LAN["Home LAN 192.168.1.0/24"]
+        direction TB
+        HP["HP Pavilion 15 - Wazuh server<br/>Ubuntu Server 24.04<br/>wlo1: 192.168.1.100 static<br/>eno1: DHCP, no cable"]
+        PI["Raspberry Pi 4 - agent rasp4<br/>Raspberry Pi OS, Debian 13<br/>192.168.1.108"]
+        subgraph PCH["Work PC"]
+            BR["Browser"]
+            KALI["Kali VM, VMware bridged<br/>192.168.1.106"]
+        end
+    end
+
+    RT --- HP
+    RT --- PI
+    RT --- PCH
+    PI -- "agent events, TCP 1514" --> HP
+    BR -- "dashboard, HTTPS 443" --> HP
+    KALI -. "test: failed SSH logins, TCP 22" .-> PI
 ```
 
-| Device | Role | Details |
+Plain-text version of the same layout:
+
+```
+                          Internet
+                              |
+                     Wi-Fi router 192.168.1.1
+                     (gateway / DNS / DHCP)
+                              |
+      +-----------------------+------------------------+
+      |                       |                        |
+ HP Pavilion 15          Raspberry Pi 4            Work PC
+ Wazuh server            Wazuh agent "rasp4"       - Browser
+ 192.168.1.100           192.168.1.108             - Kali VM (VMware, bridged)
+ (wlo1, static)                                      192.168.1.106
+      ^                       |                        |
+      |---- TCP 1514 ---------+                        |
+      |---- HTTPS 443 (dashboard) ---------------------+
+                              ^------ SSH test (TCP 22) from Kali
+```
+
+## Addressing, routing and ports
+
+### Addresses
+
+| Device | Interface | Address | How it is set |
+|---|---|---|---|
+| Router | LAN | `192.168.1.1` | Gateway, DNS and DHCP server |
+| HP server | `wlo1` (Wi-Fi) | `192.168.1.100/24` | Static in Netplan, plus a DHCP reservation in the router |
+| HP server | `eno1` (Ethernet) | DHCP | Marked `optional`, no cable normally attached |
+| Raspberry Pi 4 | Wi-Fi | `192.168.1.108` | DHCP reservation in the router |
+| Kali VM | `eth0` | `192.168.1.106` | DHCP, VMware bridged adapter |
+
+### Routing and DNS on the server
+
+All traffic leaves through the router. The server has one connected route and one default route:
+
+```
+192.168.1.0/24 dev wlo1 proto kernel scope link src 192.168.1.100
+default via 192.168.1.1 dev wlo1 proto static
+```
+
+DNS servers: `192.168.1.1`, `1.1.1.1`, `8.8.8.8`.
+
+The `proto static` on the default route confirmed that the Netplan file was being read.
+
+### Ports
+
+| Port | Protocol | From | To | Purpose |
+|---|---|---|---|---|
+| 1514 | TCP | Pi agent | HP | Event stream to the manager |
+| 1515 | TCP | Pi agent | HP | Agent enrolment |
+| 443 | TCP | Browser | HP | Wazuh dashboard (self-signed certificate) |
+| 55000 | TCP | Dashboard | Manager API | Used on the HP itself (`127.0.0.1`) |
+| 22 | TCP | Kali VM | Pi | SSH, target of the detection test |
+
+## Detection path
+
+How a failed SSH login becomes an alert:
+
+```mermaid
+sequenceDiagram
+    participant K as Kali VM
+    participant P as Pi (sshd)
+    participant A as Wazuh agent
+    participant M as Manager (HP)
+    participant I as Indexer
+    participant D as Dashboard
+    K->>P: ssh wronguser@192.168.1.108 (wrong password)
+    P->>P: sshd writes "Failed password" to /var/log/auth.log
+    A->>P: logcollector reads the new line
+    A->>M: sends the event (TCP 1514)
+    M->>M: decodes the event and matches a rule
+    M->>I: stores the alert
+    D->>I: search in Threat Hunting
+```
+
+## Hardware and software
+
+| Device | Specs | Software |
 |---|---|---|
-| HP Pavilion 15 | Wazuh server | i5-4200U, 4 GB RAM, Ubuntu Server 24.04, static IP `192.168.1.100` on Wi-Fi (`wlo1`). Runs `wazuh-manager`, `wazuh-indexer` (1 GB heap) and `wazuh-dashboard`. Lid-close action set to ignore. |
-| Raspberry Pi 4 | Agent | Raspberry Pi OS 64-bit booted from a USB drive. `wazuh-agent` 4.14.12 reports to the HP. |
-| Work PC | Control desk | Opens the dashboard and SSHs into the other machines. No lab tools or targets run on it. |
-| Wi-Fi router | Gateway and DNS | `192.168.1.1`. The unmanaged switch is not part of this setup. |
-
-### How a log becomes an alert
-
-1. **Collect:** the agent on the Pi reads system and authentication logs and watches files for changes.
-2. **Send:** the agent forwards events to the manager on the HP over TCP 1514.
-3. **Analyse:** the manager decodes each event and matches it against its rules. Matches become alerts with a severity level.
-4. **Search:** the indexer stores alerts and the dashboard lets me search and filter them in a browser.
+| HP Pavilion 15 | i5-4200U, 4 GB RAM | Ubuntu Server 24.04, Wazuh server 4.14.12 (manager, indexer, dashboard) |
+| Raspberry Pi 4 | Booted from a USB drive | Raspberry Pi OS (Debian 13), Wazuh agent 4.14.12 |
+| Work PC | Control desk | Browser, GitHub Desktop, VMware with a Kali VM |
 
 ## Build steps
 
@@ -42,6 +144,10 @@ Netplan on the Wi-Fi interface (placeholders shown, never commit real credential
 ```yaml
 network:
   version: 2
+  ethernets:
+    eno1:
+      dhcp4: true
+      optional: true
   wifis:
     wlo1:
       dhcp4: no
@@ -51,7 +157,7 @@ network:
         - to: default
           via: 192.168.1.1
       nameservers:
-        addresses: [192.168.1.1, 1.1.1.1]
+        addresses: [192.168.1.1, 1.1.1.1, 8.8.8.8]
       access-points:
         "YOUR_WIFI_NAME":
           password: "YOUR_WIFI_PASSWORD"
@@ -62,9 +168,9 @@ sudo chmod 600 /etc/netplan/00-installer-config.yaml
 sudo netplan try   # rolls back after 120 s if the connection is lost
 ```
 
-### 2. Install Wazuh all-in-one with the hardware check skipped
+Keep the server running with the lid closed by setting `HandleLidSwitch=ignore` in `/etc/systemd/logind.conf`.
 
-The installer wants 4 GB of RAM and refuses to run on slightly less. The `-i` flag skips the check.
+### 2. Install Wazuh all-in-one with the hardware check skipped
 
 ```bash
 sudo apt install tmux -y
@@ -92,32 +198,47 @@ sudo systemctl restart wazuh-indexer
 curl -s https://packages.wazuh.com/key/GPG-KEY-WAZUH | sudo gpg --no-default-keyring --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import && sudo chmod 644 /usr/share/keyrings/wazuh.gpg
 echo "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main" | sudo tee /etc/apt/sources.list.d/wazuh.list
 sudo apt-get update
-sudo WAZUH_MANAGER="HP_IP" apt-get install wazuh-agent
+sudo WAZUH_MANAGER="192.168.1.100" apt-get install wazuh-agent
 sudo systemctl daemon-reload
 sudo systemctl enable --now wazuh-agent
 ```
 
-The dashboard **Agents** page lists the Pi as Active within a minute.
+### 5. Reserve addresses in the router
 
-## Problems I solved
+In the router's DHCP settings, bind the server's Wi-Fi MAC to `192.168.1.100` and the Pi's MAC to `192.168.1.108`, so the addresses never change.
 
-### The installer refused to run
+## Issues faced
+
+| # | Issue | Root cause | Fix |
+|---|---|---|---|
+| 1 | Installer refused to run | 4 GB RAM check, reported slightly under 4 GB | `-i` flag, then a 1 GB indexer heap |
+| 2 | `mkswap` said `/swapfile is mounted` | Ubuntu had already created swap | Reuse or resize the existing swap |
+| 3 | Dashboard: Could not select any API entry | Manager API on port 55000 was not answering | Restart indexer, manager, dashboard in order |
+| 4 | No internet after setting the static IP | YAML indentation errors in Netplan | Cable to get back in, fixed file, router reservations |
+| 5 | Pi agent Active but no SSH events | Debian 13 does not write `/var/log/auth.log` by default | Install `rsyslog`, restart the agent |
+| 6 | Dashboard: Error getting the authorization token (timeout) | CPU overload from unrelated Nextcloud and Wekan snaps | Stop and disable both snaps |
+
+### 1. The installer refused to run
 
 - **Saw:** `ERROR: Your system does not meet the recommended minimum hardware requirements of 4Gb of RAM and 2 CPU cores.`
 - **Why:** part of the 4 GB is reserved by the integrated graphics and kernel, so the laptop reports slightly less than 4 GB. The check is a safety margin, not a hard limit.
-- **Fix:** re-run with `-i`, then cap the indexer heap so the machine stays stable.
+- **Fix:** re-run with `-i` to skip the check, then cap the indexer heap at 1 GB so the machine stays stable.
 
-### `mkswap` said `/swapfile is mounted`
+```bash
+sudo bash ./wazuh-install.sh -a -i
+```
+
+### 2. `mkswap` said `/swapfile is mounted`
 
 - **Saw:** `error: /swapfile is mounted; will not make swapspace`
 - **Why:** Ubuntu Server had already created and activated a swap file during installation.
 - **Fix:** check the existing swap with `swapon --show` and keep it, or run `swapoff`, resize and `swapon` again. The `/etc/fstab` line already exists, so do not add another.
 
-### Could not select any API entry
+### 3. Could not select any API entry
 
 - **Saw:** the dashboard loaded, but the API connection table showed the default entry as Offline.
 - **Why:** the dashboard was configured correctly (`127.0.0.1`, port 55000). The manager API behind it was not answering, which is a risk with this little memory.
-- **Fix:** check the manager and port, then restart the services in order: indexer, manager, dashboard. The entry then showed Online and the Pi showed Active.
+- **Fix:** check the manager and the port, then restart the services in order. The entry then showed Online and the Pi showed Active.
 
 ```bash
 sudo systemctl status wazuh-manager --no-pager
@@ -127,7 +248,7 @@ sudo systemctl restart wazuh-manager && sleep 30
 sudo systemctl restart wazuh-dashboard
 ```
 
-### No internet after setting the static IP
+### 4. No internet after setting the static IP
 
 - **Saw:** `wlo1: <NO-CARRIER,...> state DOWN`, with no IP address and no connection.
 - **Why:** the Netplan file had indentation mistakes. The settings were not nested under `wlo1`, `address` was misspelled (it must be `addresses`) and the list items had no space after the dash. Netplan ignored the Wi-Fi block, so the card never joined the network.
@@ -159,28 +280,70 @@ wlo1:
 ```
 
 ```bash
-sudo journalctl -u netplan-wpa-wlo1 -n 20 --no-pager
+sudo journalctl -u netplan-wpa-wlo1 -n 20 --no-pager   # look for CTRL-EVENT-CONNECTED
 ip a show wlo1
 ping -c 3 1.1.1.1
 ```
 
-## Screenshots
+### 5. The agent was Active but could not see SSH events
 
-**Pi agent active:** one agent, status Active, OS raspbian, group default.
+- **Saw:** `ls: cannot access '/var/log/auth.log': No such file or directory` on the Pi, even though the agent showed Active in the dashboard.
+- **Why:** newer Raspberry Pi OS (Debian 13) uses the systemd journal and does not install `rsyslog`, so `/var/log/auth.log` is never written. The Wazuh agent reads that file by default, so it was connected but blind to SSH events.
+- **Fix:** install `rsyslog`, create the file with one failed login, then restart the agent. The agent only starts reading a log file if it exists when the agent starts, so the order matters.
+
+```bash
+sudo apt install rsyslog -y
+sudo systemctl enable --now rsyslog
+sudo systemctl restart ssh
+# one failed login from Kali creates the file, then:
+sudo tail -n 5 /var/log/auth.log
+sudo systemctl restart wazuh-agent
+```
+
+- **Check:** the log then showed `Failed password for invalid user wronguser from 192.168.1.106`.
+- **Lesson:** "agent connected" and "agent collecting the right logs" are different things. Verify the data source, not just the status light.
+
+### 6. Dashboard: Error getting the authorization token
+
+- **Saw:** `AxiosError: Error getting the authorization token. 3000 - Timeout executing API request`
+- **Why:** all Wazuh services were running and port 55000 was listening, but the load average was 5.57 on a 4-thread CPU. `ps aux --sort=-%cpu` showed Wekan (FerretDB and Node) and Nextcloud (MySQL, Redis, Apache, PHP) using CPU and memory. They had been installed from the optional snaps screen of the Ubuntu installer and are not part of this project.
+- **Fix:** stop and disable the unused services so they do not start at boot.
+
+```bash
+sudo snap services
+sudo snap stop --disable nextcloud wekan
+uptime
+free -h
+```
+
+- **Lesson:** on a 4 GB machine every extra service counts. A server that runs a SIEM should run only what it needs.
+
+## Verification
+
+**Pi agent active:** agent `rasp4` (ID 001), version 4.14.12, status Active, OS Raspbian GNU/Linux 13, group default.
 
 ![Agent active](images/agent-active.png)
 
-**Manager API online:** host 127.0.0.1, port 55000, user wazuh-wui, version 4.14.12.
+**Manager API online:** host 127.0.0.1, port 55000, user wazuh-wui, version 4.14.12. The red "Error checking updates" only means the dashboard could not reach Wazuh's update service, and does not affect detection.
 
 ![API online](images/api-online.png)
 
+## Security notes
+
+- The lab is a flat home network. The Kali VM uses a bridged adapter, so it can reach every device. Attack traffic is aimed only at the Pi, and no scans are run against the rest of the network.
+- The Wazuh API listens on all interfaces (`0.0.0.0:55000`). That is acceptable on a home LAN, but it should be restricted to localhost or firewalled before the server is used anywhere less trusted.
+- The dashboard uses a self-signed certificate, so the browser shows a warning that is expected in a lab.
+- Unused snaps (Nextcloud, Wekan) were disabled to reduce the attack surface as well as the load.
+- Wi-Fi details, the Wazuh admin password and install archives are never committed. The Netplan example above uses placeholders.
+
 ## Next
 
-- [ ] SSH brute-force detection: fail logins on purpose from a Kali VM against the Pi, find the alerts in Threat Hunting and map them to MITRE ATT&CK
-- [ ] Windows and Ubuntu target VMs on an isolated VirtualBox internal network, with agents reporting to the HP
+- [ ] SSH brute-force detection: fail logins on purpose from the Kali VM against the Pi, find the alerts in Threat Hunting and map them to MITRE ATT&CK
+- [ ] Windows and Ubuntu target VMs on an isolated internal network, with agents reporting to the HP
 - [ ] At least five custom detection rules, for example a new admin user or suspicious PowerShell use
 - [ ] Suricata and Pi-hole on the Pi, with logs forwarded to Wazuh
+- [ ] Restrict the Wazuh API to localhost or a firewall rule
 
 ## Notes
 
-Hardware: HP Pavilion 15 (i5-4200U, 4 GB RAM) and Raspberry Pi 4. Software: Ubuntu Server 24.04, Raspberry Pi OS, Wazuh 4.14.12. Credentials, Wi-Fi details and install archives are not part of this repository.
+Hardware: HP Pavilion 15 (i5-4200U, 4 GB RAM) and Raspberry Pi 4. Software: Ubuntu Server 24.04, Raspberry Pi OS, Wazuh 4.14.12.
